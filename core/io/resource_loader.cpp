@@ -238,7 +238,9 @@ void ResourceLoader::LoadToken::clear() {
 			} else {
 				DEV_ASSERT(thread_load_tasks.has(local_path));
 				ThreadLoadTask &load_task = thread_load_tasks[local_path];
-				if (load_task.task_id && !load_task.awaited) {
+				// A task must never wait for itself: the load token can be released by the
+				// load task's own thread function (see _run_load_task).
+				if (load_task.task_id && !load_task.awaited && load_task.task_id != WorkerThreadPool::get_singleton()->get_caller_task_id()) {
 					task_to_await = load_task.task_id;
 				}
 				// Removing a task which is still in progress would be catastrophic.
@@ -506,7 +508,11 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 		}
 
 		if (status != THREAD_LOAD_IN_PROGRESS) {
-			load_task.load_token->unreference();
+			// Releasing the last reference deletes the token, which erases load_task.
+			LoadToken *token = load_task.load_token;
+			if (token->unreference()) {
+				memdelete(token);
+			}
 			thread_load_mutex.lock();
 			if (thread_waiting_on_backup.is_empty()) {
 				thread_waiting_on.erase(thread_index);
@@ -671,9 +677,6 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 
 	thread_load_mutex.unlock();
 
-	// It's safe now to let the task go in case no one else was grabbing the token.
-	load_task.load_token->unreference();
-
 	if (load_nesting == 0) {
 		if (own_mq_override) {
 			MessageQueue::set_thread_singleton_override(nullptr);
@@ -684,6 +687,14 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 	curr_load_task = curr_load_task_backup;
 
 	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", load_task.local_path, remapped_path, thread_index));
+
+	// It's safe now to let the task go in case no one else was grabbing the token.
+	// This is the last use of load_task: releasing the final reference deletes the token,
+	// which erases the thread_load_tasks entry, so it must come after the print above.
+	LoadToken *token = load_task.load_token;
+	if (token->unreference()) {
+		memdelete(token);
+	}
 }
 
 String ResourceLoader::_validate_local_path(const String &p_path) {

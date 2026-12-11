@@ -508,12 +508,13 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 		}
 
 		if (status != THREAD_LOAD_IN_PROGRESS) {
-			// Releasing the last reference deletes the token, which erases load_task.
+			// Release under the mutex: no other thread may observe a zero-count token. Deleting it
+			// erases load_task, so load_task is not used after this point.
+			thread_load_mutex.lock();
 			LoadToken *token = load_task.load_token;
 			if (token->unreference()) {
 				memdelete(token);
 			}
-			thread_load_mutex.lock();
 			if (thread_waiting_on_backup.is_empty()) {
 				thread_waiting_on.erase(thread_index);
 			} else {
@@ -675,6 +676,13 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 		WorkerThreadPool::get_singleton()->notify_yield_over(tid);
 	}
 
+	// Release the token under the mutex (see the release above). Deleting it erases load_task,
+	// so copy what the print needs first.
+	const String completed_path = load_task.local_path;
+	LoadToken *token = load_task.load_token;
+	if (token->unreference()) {
+		memdelete(token);
+	}
 	thread_load_mutex.unlock();
 
 	if (load_nesting == 0) {
@@ -686,15 +694,7 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 
 	curr_load_task = curr_load_task_backup;
 
-	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", load_task.local_path, remapped_path, thread_index));
-
-	// It's safe now to let the task go in case no one else was grabbing the token.
-	// This is the last use of load_task: releasing the final reference deletes the token,
-	// which erases the thread_load_tasks entry, so it must come after the print above.
-	LoadToken *token = load_task.load_token;
-	if (token->unreference()) {
-		memdelete(token);
-	}
+	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", completed_path, remapped_path, thread_index));
 }
 
 String ResourceLoader::_validate_local_path(const String &p_path) {

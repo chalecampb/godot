@@ -239,10 +239,14 @@ public:
 	virtual void set_build_quality(RSE::ViewportOcclusionCullingBuildQuality p_quality) {}
 
 	RendererSceneOcclusionCull() {
+		previous_singleton = singleton;
 		singleton = this;
 	}
 
 	virtual ~RendererSceneOcclusionCull() {
-		singleton = nullptr;
+		singleton = previous_singleton;
 	}
+
+private:
+	RendererSceneOcclusionCull *previous_singleton = nullptr;
 };

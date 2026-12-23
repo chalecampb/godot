@@ -491,7 +491,10 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 				// This is not the most optimal thing to do, but it is safe. Either the
 				// dependency will complete soon, or will block soon when we can safely
 				// yield.
-				OS::get_singleton()->delay_usec(1000);
+				// The thread doing that load may need a mutex we hold, such as the script
+				// cache's while compiling a preload, and it is not visible to the cycle
+				// detection above, so release it for the duration of the delay.
+				WorkerThreadPool::get_singleton()->delay_usec_allowing_unlock(1000);
 			}
 		} while (wait && status == THREAD_LOAD_IN_PROGRESS && !cleaning_tasks);
 

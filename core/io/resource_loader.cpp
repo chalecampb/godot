@@ -376,6 +376,10 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 
 		ThreadLoadStatus status;
 		LocalVector<int> chain;
+		// Releasing our unlockable mutexes lets other threads see what we are still building, such as
+		// a half-compiled script, so only do it once a wait has gone on long enough to look stuck.
+		static constexpr int POLLS_BEFORE_UNLOCKING = 20;
+		int polls = 0;
 
 		do {
 			chain.clear();
@@ -493,8 +497,13 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 				// yield.
 				// The thread doing that load may need a mutex we hold, such as the script
 				// cache's while compiling a preload, and it is not visible to the cycle
-				// detection above, so release it for the duration of the delay.
-				WorkerThreadPool::get_singleton()->delay_usec_allowing_unlock(1000);
+				// detection above, so a long wait releases it for the duration of each delay.
+				if (polls < POLLS_BEFORE_UNLOCKING) {
+					polls++;
+					OS::get_singleton()->delay_usec(1000);
+				} else {
+					WorkerThreadPool::get_singleton()->delay_usec_allowing_unlock(1000);
+				}
 			}
 		} while (wait && status == THREAD_LOAD_IN_PROGRESS && !cleaning_tasks);
 

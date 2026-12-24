@@ -59,6 +59,7 @@ func _initialize() -> void:
 	_test_prompt_connect(false)
 	_test_prompt_connect(true)
 	_test_newest_connect_is_the_one_sent()
+	_test_cancelled_connect_sends_nothing()
 	_test_refused_then_allowed()
 	_test_failed_handshake_then_retry()
 
@@ -143,6 +144,23 @@ func _test_newest_connect_is_the_one_sent() -> void:
 	_check(_pump_until_connected(link), "replaced connect: connects")
 	_pump_rounds(link, PROMPT_ROUNDS)
 	_check(link.server_connect_data == [2], "replaced connect: the abandoned request is not sent")
+	link.close()
+
+
+# A peer reset during the handshake, with no new connect: nothing reaches the server's ENet host.
+func _test_cancelled_connect_sends_nothing() -> void:
+	var link := Link.new()
+	var port := _open_server(link, 0, true, _key_a, _cert_a)
+	_open_client(link, port, true, 5)
+	link.client.flush()
+	link.client_peer.reset()
+	# Several times the rounds a whole connect may take, so the handshake has ended.
+	for round_index in PROMPT_ROUNDS * 3:
+		link.pump()
+	_check(link.server_connect_data.is_empty(), "cancelled connect: the server sees no connect")
+	# The server raises a connect event only once the client answers, so also count datagrams.
+	var received := link.server.pop_statistic(ENetConnection.HOST_TOTAL_RECEIVED_PACKETS)
+	_check(received == 0, "cancelled connect: the server receives no ENet datagram")
 	link.close()
 
 

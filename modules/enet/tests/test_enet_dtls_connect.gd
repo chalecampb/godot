@@ -139,6 +139,9 @@ func _test_newest_connect_is_the_one_sent() -> void:
 	_open_client(link, port, true, 1)
 	link.client.flush()
 	link.client_peer.reset()
+	# ENetConnection drops the reset peer only when serviced. The server is not serviced here,
+	# so the handshake stays unfinished.
+	link.client.service(0)
 	link.client_peer = link.client.connect_to_host("127.0.0.1", port, 0, 2)
 	link.client.flush()
 	_check(_pump_until_connected(link), "replaced connect: connects")

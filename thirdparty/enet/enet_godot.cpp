@@ -287,6 +287,12 @@ public:
 		return -1;
 	}
 
+	void disconnect_peer(ENetPeer *p_peer) {
+		// A cancelled connect must send nothing. The socket cannot tell which peer offered the
+		// datagram, so other peers on this host fall back to ENet's resend.
+		pending.clear();
+	}
+
 	void close() {
 		dtls->disconnect_from_peer();
 		udp->close();

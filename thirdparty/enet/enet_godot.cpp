@@ -175,6 +175,18 @@ class ENetDTLSClient : public ENetGodotSocket {
 	IPAddress local_address;
 	uint16_t local_port = 0;
 	bool bound = false;
+	// The newest datagram offered during the handshake, sent once it ends. ENet counts it as sent,
+	// and would otherwise only resend its CONNECT after ENET_PEER_DEFAULT_ROUND_TRIP_TIME.
+	Vector<uint8_t> pending;
+
+	void _send_pending() {
+		if (pending.is_empty() || dtls->get_status() != PacketPeerDTLS::STATUS_CONNECTED) {
+			return;
+		}
+		// A failure here disconnects the DTLS peer, which the caller's status check handles.
+		dtls->put_packet(pending.ptr(), pending.size());
+		pending.clear();
+	}
 
 public:
 	ENetDTLSClient(ENetUDP *p_base, String p_for_hostname, Ref<TLSOptions> p_options) {
@@ -222,7 +234,12 @@ public:
 			connected = true;
 		}
 		dtls->poll();
+		_send_pending();
 		if (dtls->get_status() == PacketPeerDTLS::STATUS_HANDSHAKING) {
+			if (p_len <= ENET_PROTOCOL_MAXIMUM_MTU) {
+				pending.resize(p_len);
+				memcpy(pending.ptrw(), p_buffer, p_len);
+			}
 			return ERR_BUSY;
 		} else if (dtls->get_status() != PacketPeerDTLS::STATUS_CONNECTED) {
 			close();
@@ -237,6 +254,7 @@ public:
 
 	Error recvfrom(uint8_t *p_buffer, int p_len, int &r_read, IPAddress &r_ip, uint16_t &r_port) {
 		dtls->poll();
+		_send_pending();
 		if (dtls->get_status() == PacketPeerDTLS::STATUS_HANDSHAKING) {
 			return ERR_BUSY;
 		}
@@ -269,10 +287,17 @@ public:
 		return -1;
 	}
 
+	void disconnect_peer(ENetPeer *p_peer) {
+		// A cancelled connect must send nothing. The socket cannot tell which peer offered the
+		// datagram, so other peers on this host fall back to ENet's resend.
+		pending.clear();
+	}
+
 	void close() {
 		dtls->disconnect_from_peer();
 		udp->close();
 		connected = false;
+		pending.clear();
 	}
 };
 

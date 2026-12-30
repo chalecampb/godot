@@ -962,6 +962,8 @@ public:
 	static bool is_in_developer_mode();
 
 private:
+	void _check_device_removed();
+
 	/*********************/
 	/**** BOOKKEEPING ****/
 	/*********************/

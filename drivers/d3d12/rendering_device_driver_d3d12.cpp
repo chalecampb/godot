@@ -961,6 +961,9 @@ RDD::BufferID RenderingDeviceDriverD3D12::buffer_create(uint64_t p_size, BitFiel
 				IID_PPV_ARGS(buffer.GetAddressOf()));
 	}
 
+	if (!SUCCEEDED(res)) {
+		_check_device_removed();
+	}
 	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), BufferID(), "Can't create buffer of size: " + itos(p_size) + ", error " + vformat("0x%08ux", (uint64_t)res) + ".");
 
 	// If device address usage is requested, create a UAV descriptor expected by spirv2dxil.
@@ -1553,6 +1556,9 @@ RDD::TextureID RenderingDeviceDriverD3D12::texture_create(const TextureFormat &p
 					allocation.GetAddressOf(),
 					IID_PPV_ARGS(main_texture.GetAddressOf()));
 			initial_state = D3D12_RESOURCE_STATE_COPY_DEST;
+		}
+		if (!SUCCEEDED(res)) {
+			_check_device_removed();
 		}
 		ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), TextureID(), "CreateResource failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
 		texture = main_texture.Get();
@@ -2567,6 +2573,7 @@ Error RenderingDeviceDriverD3D12::fence_wait(FenceID p_fence) {
 #ifdef PIX_ENABLED
 	PIXNotifyWakeFromFenceSignal(fence->event_handle);
 #endif
+	_check_device_removed();
 
 	return (res == WAIT_FAILED) ? FAILED : OK;
 }
@@ -2650,6 +2657,7 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 		}
 
 		command_queue->d3d_queue->ExecuteCommandLists(command_lists.size(), command_lists.ptr());
+		_check_device_removed();
 
 		for (uint32_t i = 0; i < p_cmd_semaphores.size(); i++) {
 			SemaphoreInfo *semaphore = (SemaphoreInfo *)(p_cmd_semaphores[i].id);
@@ -2671,6 +2679,7 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 		res = swap_chain->d3d_swap_chain->Present(swap_chain->sync_interval, swap_chain->present_flags);
 		if (!SUCCEEDED(res)) {
 			print_verbose(vformat("D3D12: Presenting swapchain failed with error 0x%08ux.", (uint64_t)res));
+			_check_device_removed();
 			any_present_failed = true;
 		}
 	}
@@ -5589,6 +5598,9 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = pipeline_desc.GraphicsDescV0();
 		res = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
 	}
+	if (!SUCCEEDED(res)) {
+		_check_device_removed();
+	}
 	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), PipelineID(), "Create(Graphics)PipelineState failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
 
 	PipelineInfo *pipeline_info = memnew(PipelineInfo);
@@ -5731,6 +5743,9 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 	} else {
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc = pipeline_desc.ComputeDescV0();
 		res = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
+	}
+	if (!SUCCEEDED(res)) {
+		_check_device_removed();
 	}
 	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), PipelineID(), "Create(Compute)PipelineState failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
 
@@ -6205,6 +6220,81 @@ RenderingDeviceDriverD3D12::~RenderingDeviceDriverD3D12() {
 	}
 
 	glsl_type_singleton_decref();
+}
+
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+static void _print_dred_report(ID3D12Device *p_device) {
+	ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
+	if (FAILED(p_device->QueryInterface(IID_PPV_ARGS(dred.GetAddressOf())))) {
+		print_error("D3D12 DRED data is unavailable for this device.");
+		return;
+	}
+
+	D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs = {};
+	if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&breadcrumbs))) {
+		for (const D3D12_AUTO_BREADCRUMB_NODE1 *node = breadcrumbs.pHeadAutoBreadcrumbNode; node != nullptr; node = node->pNext) {
+			const String list_name = node->pCommandListDebugNameA ? String(node->pCommandListDebugNameA) : String("<unnamed>");
+			const String queue_name = node->pCommandQueueDebugNameA ? String(node->pCommandQueueDebugNameA) : String("<unnamed>");
+			const uint32_t completed = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0;
+			print_error(vformat("D3D12 DRED command list \"%s\" on queue \"%s\": %d of %d operations completed.", list_name, queue_name, completed, node->BreadcrumbCount));
+			if (node->pCommandHistory == nullptr) {
+				continue;
+			}
+			if (completed > 0 && completed <= node->BreadcrumbCount) {
+				print_error(vformat("D3D12 DRED last completed operation: %d.", (int)node->pCommandHistory[completed - 1]));
+			}
+			if (completed < node->BreadcrumbCount) {
+				print_error(vformat("D3D12 DRED next operation: %d.", (int)node->pCommandHistory[completed]));
+			}
+		}
+	}
+
+	D3D12_DRED_PAGE_FAULT_OUTPUT page_fault = {};
+	if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&page_fault))) {
+		print_error(vformat("D3D12 DRED page fault at GPU virtual address 0x%x.", (uint64_t)page_fault.PageFaultVA));
+	}
+}
+#endif
+
+void RenderingDeviceDriverD3D12::_check_device_removed() {
+	const HRESULT reason = device->GetDeviceRemovedReason();
+	if (reason == S_OK) {
+		return;
+	}
+
+	// Local RenderingDevices share this device. Hold the lock through the report and the crash, so other threads block until the process dies.
+	static Mutex device_removed_mutex;
+	MutexLock lock(device_removed_mutex);
+
+	const char *reason_name = "unknown";
+	switch (reason) {
+		case DXGI_ERROR_DEVICE_REMOVED:
+			reason_name = "DXGI_ERROR_DEVICE_REMOVED";
+			break;
+		case DXGI_ERROR_DEVICE_HUNG:
+			reason_name = "DXGI_ERROR_DEVICE_HUNG";
+			break;
+		case DXGI_ERROR_DEVICE_RESET:
+			reason_name = "DXGI_ERROR_DEVICE_RESET";
+			break;
+		case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+			reason_name = "DXGI_ERROR_DRIVER_INTERNAL_ERROR";
+			break;
+		case DXGI_ERROR_INVALID_CALL:
+			reason_name = "DXGI_ERROR_INVALID_CALL";
+			break;
+		default:
+			break;
+	}
+	print_error(vformat("D3D12 device was removed (error 0x887a0005). GetDeviceRemovedReason returned 0x%x (%s).", (uint64_t)(uint32_t)reason, reason_name));
+
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	if (Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
+		_print_dred_report(device.Get());
+	}
+#endif
+
+	CRASH_NOW_MSG("D3D12 device was lost. This could be due to a driver issue, a hardware issue, or the driver resetting itself because it was unresponsive for too long (TDR).");
 }
 
 bool RenderingDeviceDriverD3D12::is_in_developer_mode() {

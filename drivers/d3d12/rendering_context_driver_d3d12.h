@@ -52,6 +52,9 @@ class RenderingContextDriverD3D12 : public RenderingContextDriver {
 
 	Error _init_device_factory();
 	Error _initialize_debug_layers();
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	void _enable_dred_settings();
+#endif
 	Error _create_dxgi_factory();
 	Error _initialize_devices();
 

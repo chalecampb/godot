@@ -267,6 +267,10 @@ public:
 	bool is_group_task_completed(GroupID p_group) const;
 	void wait_for_group_task_completion(GroupID p_group);
 
+	// For waits that poll instead of using the pool: sleeps with the calling thread's
+	// unlockable mutexes released, as the waits above do.
+	void delay_usec_allowing_unlock(uint32_t p_usec);
+
 	_FORCE_INLINE_ int get_thread_count() const {
 #ifdef THREADS_ENABLED
 		return threads.size();

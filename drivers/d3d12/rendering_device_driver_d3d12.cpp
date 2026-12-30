@@ -30,8 +30,6 @@
 
 #include "rendering_device_driver_d3d12.h"
 
-#include <atomic>
-
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
@@ -6264,11 +6262,9 @@ void RenderingDeviceDriverD3D12::_check_device_removed() {
 		return;
 	}
 
-	// Local RenderingDevices share this device, so only the first caller reports and stops the process.
-	static std::atomic<bool> device_removed_reported{ false };
-	if (device_removed_reported.exchange(true)) {
-		return;
-	}
+	// Local RenderingDevices share this device. Hold the lock through the report and the crash, so other threads block until the process dies.
+	static Mutex device_removed_mutex;
+	MutexLock lock(device_removed_mutex);
 
 	const char *reason_name = "unknown";
 	switch (reason) {
@@ -6290,7 +6286,7 @@ void RenderingDeviceDriverD3D12::_check_device_removed() {
 		default:
 			break;
 	}
-	print_error(vformat("D3D12 device was removed. GetDeviceRemovedReason returned 0x%x (%s).", (uint64_t)(uint32_t)reason, reason_name));
+	print_error(vformat("D3D12 device was removed (error 0x887a0005). GetDeviceRemovedReason returned 0x%x (%s).", (uint64_t)(uint32_t)reason, reason_name));
 
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
 	if (Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
